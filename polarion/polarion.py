@@ -67,7 +67,7 @@ class Polarion(object):
         Cleanup function to logout when Python is shutting down.
         :return: None
         """
-        self.services['Session']['client'].service.endSession()
+        self.services['Session']['client'].service.endSession(_soapheaders=[self.sessionHeaderElement])
 
     def _getStaticServices(self):
         default_services = ['Session', 'Project', 'Tracker',
