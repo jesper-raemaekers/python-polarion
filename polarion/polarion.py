@@ -25,7 +25,10 @@ logger = logging.getLogger(__name__)
 _baseServiceUrl = 'ws/services'
 
 
-class Polarion(object):
+_SESSION_CHECK_INTERVAL = 300  # seconds
+
+
+class Polarion:
     """
     Create a Polarion client which communicates to the Polarion server.
 
@@ -42,7 +45,7 @@ class Polarion(object):
     def __init__(self, polarion_url: str, user: str, password: Optional[str] = None, token: Optional[str] = None,
                  static_service_list: bool = False, verify_certificate: Union[bool, str] = True,
                  svn_repo_url: Optional[str] = None, proxy: Optional[str] = None,
-                 request_session: Optional[requests.Session] = None, cache: bool = False) -> None:
+                 cache: bool = False) -> None:
         self.user = user
         self.password = password
         self.token = token
@@ -50,7 +53,6 @@ class Polarion(object):
         self.verify_certificate = verify_certificate
         self.svn_repo_url = svn_repo_url
         self.proxy = None
-        self.request_session = request_session
         self.cache = cache
         self.transport = None
         if proxy is not None:
@@ -71,7 +73,6 @@ class Polarion(object):
         self._createSession()
         self._getTypes()
         self._last_session_check = time.time()
-        self._session_check_interval = 300  # seconds
 
         atexit.register(self._atexit_cleanup)
 
@@ -80,7 +81,10 @@ class Polarion(object):
         Cleanup function to logout when Python is shutting down.
         :return: None
         """
-        self.services['Session']['client'].service.endSession()
+        try:
+            self.services['Session']['client'].service.endSession()
+        except Exception:
+            pass
 
     def _getStaticServices(self) -> None:
         default_services = ['Session', 'Project', 'Tracker',
@@ -224,16 +228,14 @@ class Polarion(object):
         """
         Checks if a WSDL service is available
         """
-        if name in self.services:
-            return True
-        return False
+        return name in self.services
 
     def getService(self, name: str) -> Any:
         """
         Get a WSDL service client. The name can be 'Tracker' or 'Session'
         """
         # periodically check if the session is still valid
-        if time.time() - self._last_session_check > self._session_check_interval:
+        if time.time() - self._last_session_check > _SESSION_CHECK_INTERVAL:
             try:
                 self.services['Project']['client'].service.getUser(self.user)
                 self._last_session_check = time.time()
@@ -284,27 +286,19 @@ class Polarion(object):
 
 
     def downloadFromSvn(self, url: str) -> bytes:
-
+        download_url = url
         if self.svn_repo_url is not None:
-            # user specified new url to try, use that instead of the default value
             orig_url = urlparse(url)
             orig_url_path_without_repo = '/'.join(orig_url.path.split('/')[2:])
             new_root_url = urlparse(self.svn_repo_url)
-            new_repo_url = f'{new_root_url.scheme}://{new_root_url.netloc}/{new_root_url.path.strip("/")}/{orig_url_path_without_repo}'
-            resp = requests.get(new_repo_url, auth=(self.user, self.password))
-            if resp.ok:
-                return resp.content
-            raise PolarionApiError(f'Could not download attachment from {url}. Got error {resp.status_code}: {resp.reason}')
-        else:
-            # try the url that was given
-            resp = requests.get(url, auth=(self.user, self.password))
-            if resp.ok:
-                return resp.content
+            download_url = f'{new_root_url.scheme}://{new_root_url.netloc}/{new_root_url.path.strip("/")}/{orig_url_path_without_repo}'
 
-            raise PolarionApiError(f'Could not download attachment from {url}. Got error {resp.status_code}: {resp.reason}')
+        resp = requests.get(download_url, auth=(self.user, self.password))
+        if resp.ok:
+            return resp.content
+        raise PolarionApiError(f'Could not download attachment from {url}. Got error {resp.status_code}: {resp.reason}')
 
     def __repr__(self) -> str:
         return f'Polarion client for {self.url} with user {self.user}'
 
-    def __str__(self) -> str:
-        return f'Polarion client for {self.url} with user {self.user}'
+    __str__ = __repr__

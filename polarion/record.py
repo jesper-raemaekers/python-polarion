@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import logging
 import os
 from enum import Enum
 from typing import Any, Optional, TYPE_CHECKING
 
-import requests
-
-from .exceptions import PolarionNotFoundError, PolarionApiError
+from .base.polarion_object import PolarionObject, PostponeSaveMixin
+from .exceptions import PolarionNotFoundError
 from .factory import createFromUri
 
 if TYPE_CHECKING:
@@ -15,10 +13,8 @@ if TYPE_CHECKING:
     from .testrun import Testrun
     from .user import User
 
-logger = logging.getLogger(__name__)
 
-
-class Record(object):
+class Record(PolarionObject, PostponeSaveMixin):
     """
     Create a Polarion test record,
 
@@ -39,28 +35,15 @@ class Record(object):
         NOTTESTED = 'not_tested'
 
     def __init__(self, polarion: Polarion, test_run: Testrun, polarion_record: Any, index: int) -> None:
-        self._polarion = polarion
+        super().__init__(polarion, None, None, None)
         self._test_run = test_run
         self._polarion_record = polarion_record
         self._index = index
 
-        self._postpone_save = False
-
         self._buildWorkitemFromPolarion()
 
-    def __enter__(self) -> Record:
-        self._postpone_save = True
-        return self
-
-    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
-        self._postpone_save = False
-        self.save()
-
     def _buildWorkitemFromPolarion(self) -> None:
-        # parse all polarion attributes to this class
-        for attr, value in self._polarion_record.__dict__.items():
-            for key in value:
-                setattr(self, key, value[key])
+        self._populate_attrs(self, self._polarion_record)
 
         self._testcase = self._polarion_record.testCaseURI
         self._testcase_name = self._testcase.split('}')[1]
@@ -141,8 +124,7 @@ class Record(object):
 
     def setComment(self, comment: str) -> None:
         """
-        tries to get the severity enum of this workitem type
-        When it fails to get it, the list will be empty
+        Set the comment for this record.
 
         :param comment: Comment string, may contain HTML
         """
@@ -183,9 +165,7 @@ class Record(object):
         :return: True/False
         :rtype: boolean
         """
-        if self.attachments is not None:
-            return True
-        return False
+        return self.attachments is not None
     
     def getAttachment(self, file_name: str) -> bytes:
         """
@@ -235,7 +215,7 @@ class Record(object):
         :param title: The title of the attachment
         """
         service = self._polarion.getService('TestManagement')
-        file_name = os.path.split(file_path)[1]
+        file_name = os.path.basename(file_path)
         with open(file_path, "rb") as file_content:
             service.addAttachmentToTestRecord(self._test_run.uri, self._index, file_name, title, file_content.read())
         self._reloadFromPolarion()
@@ -250,9 +230,7 @@ class Record(object):
         """
         if self.testStepResults is None:
             return False
-        if self.testStepResults.TestStepResult[step_index].attachments is not None:
-            return True
-        return False
+        return self.testStepResults.TestStepResult[step_index].attachments is not None
     
     def getAttachmentFromTestStep(self, step_index: int, file_name: str) -> bytes:
         """
@@ -306,7 +284,7 @@ class Record(object):
         :param title: The title of the attachment
         """
         service = self._polarion.getService('TestManagement')
-        file_name = os.path.split(file_path)[1]
+        file_name = os.path.basename(file_path)
         with open(file_path, "rb") as file_content:
             service.addAttachmentToTestStep(self._test_run.uri, self._index, step_index, file_name, title, file_content.read())
         self._reloadFromPolarion()
@@ -331,5 +309,4 @@ class Record(object):
     def __repr__(self) -> str:
         return f'{self._testcase_name} in {self._test_run.id} ({self.getResult()} on {self.executed})'
 
-    def __str__(self) -> str:
-        return f'{self._testcase_name} in {self._test_run.id} ({self.getResult()} on {self.executed})'
+    __str__ = __repr__
