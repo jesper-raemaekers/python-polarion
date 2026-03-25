@@ -32,11 +32,18 @@ class SoapTransport:
     def __post_init__(self) -> None:
         self._session = requests.Session()
         self._session.verify = self.verify_ssl
+        # Set HTTP Basic Auth if using token (for Polarion instances with SOAP session auth disabled)
+        if self.token:
+            self._session.auth = (self.username, self.token)
+        elif self.password:
+            self._session.auth = (self.username, self.password)
 
     def _service_wsdl(self, service: str) -> str:
         base = self.url.rstrip("/")
         # Polarion SOAP endpoint convention
-        return f"{base}/ws/services/{service}?wsdl"
+        # Some Polarion versions (e.g., 2410) require "WebService" suffix
+        service_name = service if service.endswith("WebService") else f"{service}WebService"
+        return f"{base}/ws/services/{service_name}?wsdl"
 
     def _client(self, service: str) -> Client:
         existing = self._clients.get(service)
@@ -56,6 +63,12 @@ class SoapTransport:
         if self._authenticated:
             return
 
+        # If HTTP Basic Auth is set on session, skip SOAP session authentication
+        # (used when Polarion disables SOAP session auth but allows HTTP Basic Auth)
+        if self._session.auth:
+            self._authenticated = True
+            return
+
         if not self.password and not self.token:
             # Allow anonymous calls for environments configured that way.
             self._authenticated = True
@@ -65,14 +78,53 @@ class SoapTransport:
         try:
             if self.token:
                 # Token auth path (PAT/API token variants).
-                # Many Polarion setups expose logInWithToken(user, token).
-                session_client.service.logInWithToken(self.username, self.token)
+                # Polarion 2410+ requires mechanism parameter: logInWithToken(mechanism, user, token)
+                session_client.service.logInWithToken("token", self.username, self.token)
             else:
                 session_client.service.logIn(self.username, self.password)
         except (ZeepFault, ZeepError, requests.RequestException, OSError) as e:
             raise AuthError(f"Failed to authenticate SOAP session for user {self.username}: {e}") from e
 
         self._authenticated = True
+
+    def _map_parameters(self, service: str, method: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Map parameter names for Polarion 2410 compatibility.
+
+        Polarion 2410 introduced breaking API changes:
+        - Parameter names vary by service (inconsistent naming)
+        - Some methods removed projectId parameter entirely (rely on query scoping)
+        - Some methods require new parameters (e.g., resultsLimit)
+        """
+        # Make a copy to avoid mutating the original
+        mapped = kwargs.copy()
+
+        # Method-specific mappings for Polarion 2410
+        # searchTestRuns no longer accepts projectId - query must include project scope
+        if service == "TestManagement" and method == "searchTestRuns":
+            mapped.pop("projectId", None)
+            mapped.pop("projectID", None)
+
+        # searchPlans no longer accepts projectId and requires resultsLimit
+        if service == "Planning" and method == "searchPlans":
+            mapped.pop("projectId", None)
+            mapped.pop("projectID", None)
+            # Add resultsLimit if not present (required parameter in 2410)
+            if "resultsLimit" not in mapped:
+                mapped["resultsLimit"] = 1000  # Default high limit
+
+        # Service-specific parameter name mappings
+        # ProjectWebService uses projectID (capital D)
+        if service == "Project":
+            param_map = {"projectId": "projectID"}
+            result = {}
+            for key, value in mapped.items():
+                mapped_key = param_map.get(key, key)
+                result[mapped_key] = value
+            return result
+
+        # TrackerWebService and TestManagementWebService use projectId (lowercase d) - no mapping needed
+        # Just return as-is
+        return mapped
 
     def call(self, service: str, method: str, **kwargs: Any) -> Any:
         self._authenticate()
@@ -83,10 +135,13 @@ class SoapTransport:
 
         kwargs.pop("_timeout", None)  # reserved for future per-call transport override
 
+        # Map parameters for Polarion 2410 compatibility
+        mapped_kwargs = self._map_parameters(service, method, kwargs)
+
         attempts = self.max_retries + 1
         for attempt in range(1, attempts + 1):
             try:
-                return fn(**kwargs)
+                return fn(**mapped_kwargs)
             except ZeepFault as e:
                 # SOAP-level faults are not transient; fail fast.
                 raise TransportError(f"SOAP call failed: {service}.{method}: {e}") from e

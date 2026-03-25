@@ -43,11 +43,16 @@ class PlansService(ServiceBase):
         offset: int = 0,
         limit: int = 100,
     ) -> Page[Plan]:
+        # Scope query with project ID (required for Polarion 2410+ which doesn't accept projectId param)
+        scoped_query = f"project.id:{project_id}"
+        if query:
+            scoped_query = f"{scoped_query} AND ({query})"
+
         raw = self.transport.call_with_fallback(
             "Planning",
             ["searchPlans", "queryPlans"],
             projectId=project_id,
-            query=query or "",
+            query=scoped_query,
             sort=sort,
         )
         items = parse_plan_list(raw)

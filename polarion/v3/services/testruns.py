@@ -27,8 +27,13 @@ class TestRunsService(ServiceBase):
         offset: int = 0,
         limit: int = 100,
     ) -> Page[TestRun]:
+        # Scope query with project ID (required for Polarion 2410+ which doesn't accept projectId param)
+        scoped_query = f"project.id:{project_id}"
+        if query:
+            scoped_query = f"{scoped_query} AND ({query})"
+
         raw = self.transport.call(
-            "TestManagement", "searchTestRuns", projectId=project_id, query=query or "", sort=sort
+            "TestManagement", "searchTestRuns", projectId=project_id, query=scoped_query, sort=sort
         )
         items = parse_testrun_list(raw)
         sliced = items[offset : offset + limit]
