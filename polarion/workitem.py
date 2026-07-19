@@ -1,5 +1,6 @@
 import copy
 import os
+import warnings
 from datetime import datetime, date
 from enum import Enum
 
@@ -122,11 +123,19 @@ class Workitem(CustomFields, Comments):
                     for col in self._polarion_test_steps.keys.EnumOptionId:
                         columns.append(col.id)
                     # now parse the rows
-                    for row in self._polarion_test_steps.steps.TestStep:
+                    for row_id, row in enumerate(self._polarion_test_steps.steps.TestStep):
                         current_row = {}
                         if row.values is not None:
-                            for col_id in range(len(row.values.Text)):
-                                current_row[columns[col_id]] = row.values.Text[col_id].content
+                            values = row.values.Text
+                            if len(values) != len(columns):
+                                warnings.warn(
+                                    f'Work item {self._id} test-step row {row_id} has '
+                                    f'{len(columns)} column keys but {len(values)} values; '
+                                    'only matching key/value pairs will be parsed.',
+                                    RuntimeWarning,
+                                    stacklevel=2)
+                            for column, value in zip(columns, values):
+                                current_row[column] = value.content
                             self._parsed_test_steps.append(current_row)
         else:
             raise Exception(f'Workitem not retrieved from Polarion')
